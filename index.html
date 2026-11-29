@@ -475,7 +475,7 @@ input { font-size: 16px; padding-top: 12px; padding-bottom: 12px; }
     <div>
       <h1>Tank<span>boek</span></h1>
       <p class="sub"><strong class="car">Mazda 2 Touring · 2007</strong> · Vul na elke tankbeurt in hoeveel je getankt en gereden hebt.</p>
-      <p class="ver" id="versie">Versie 1.21 · 29 nov 2026</p>
+      <p class="ver" id="versie">Versie 1.22 · 29 nov 2026</p>
     </div>
     <span class="status" id="status" data-state="">Laden…</span>
   </header>
@@ -1533,6 +1533,30 @@ input { font-size: 16px; padding-top: 12px; padding-bottom: 12px; }
     rows.forEach((e) => { if (e.prijs > 0) { pL += e.liters; pC += e.liters * e.prijs; } });
     const avgPrice = pL ? pC / pL : null;
     const map = new Map();
+    // Sleutel, label en bereik van de week of maand waarin een dag valt.
+    const bucket = (d) => {
+      let key, label, sub = "";
+      if (mode === "week") {
+        const w = isoWeek(d), mon = new Date(d); mon.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+        const sun = new Date(mon); sun.setDate(mon.getDate() + 6);
+        key = w[0] * 100 + w[1]; label = "Week " + w[1]; sub = (mon.getMonth() === sun.getMonth() ? mon.getDate() : shortFmt.format(mon)) + "–" + shortFmt.format(sun);
+      } else {
+        key = d.getFullYear() * 100 + d.getMonth(); label = monthFmt.format(d);
+      }
+      let b = map.get(key);
+      if (!b) { b = { key, label, sub, km: 0, cost: 0, hasCost: false, est: false, n: 0, lc: 0, kc: 0 }; map.set(key, b); }
+      return b;
+    };
+    // Verbruik (L/100) per periode: alleen over hele stukken van volle tank tot volle tank. Een deeltank
+    // heeft weinig liters voor veel km en de volle tank erna juist veel liters voor weinig km; los verdeeld geeft dat onzin.
+    let segL = 0, segK = 0, prevFull = null;
+    rows.forEach((e, i) => {
+      segL += e.liters; segK += e.km;
+      if (!isVol(e)) return;
+      const days = Math.max(1, prevFull ? dayDiff(prevFull.datum, e.datum) : firstSpan + dayDiff(rows[0].datum, e.datum));
+      for (let k = 0; k < days; k++) { const d = toDate(e.datum); d.setDate(d.getDate() - k); const b = bucket(d); b.lc += segL / days; b.kc += segK / days; }
+      segL = 0; segK = 0; prevFull = e;
+    });
     let daysCovered = 0, tKm = 0, tCost = 0, anyCost = false;
     rows.forEach((e, i) => {
       const days = Math.max(1, i > 0 ? dayDiff(rows[i - 1].datum, e.datum) : firstSpan);
@@ -1542,19 +1566,10 @@ input { font-size: 16px; padding-top: 12px; padding-bottom: 12px; }
       tKm += e.km; if (cost != null) { tCost += cost; anyCost = true; }
       for (let k = 0; k < days; k++) {
         const d = toDate(e.datum); d.setDate(d.getDate() - k);
-        let key, label, sub = "";
-        if (mode === "week") {
-          const w = isoWeek(d), mon = new Date(d); mon.setDate(d.getDate() - ((d.getDay() + 6) % 7));
-          const sun = new Date(mon); sun.setDate(mon.getDate() + 6);
-          key = w[0] * 100 + w[1]; label = "Week " + w[1]; sub = (mon.getMonth() === sun.getMonth() ? mon.getDate() : shortFmt.format(mon)) + "–" + shortFmt.format(sun);
-        } else {
-          key = d.getFullYear() * 100 + d.getMonth(); label = monthFmt.format(d);
-        }
-        const b = map.get(key) || { key, label, sub, km: 0, l: 0, cost: 0, hasCost: false, est: false, n: 0 };
+        const b = bucket(d);
         if (k === 0) b.n++;
-        b.km += e.km / days; b.l += e.liters / days;
+        b.km += e.km / days;
         if (cost != null) { b.cost += cost / days; b.hasCost = true; if (est) b.est = true; }
-        map.set(key, b);
       }
     });
     const list = Array.from(map.values()).sort((a, b) => b.key - a.key);
@@ -1585,7 +1600,7 @@ input { font-size: 16px; padding-top: 12px; padding-bottom: 12px; }
           '<span class="p-n" aria-label="' + b.n + (b.n === 1 ? ' tankbeurt' : ' tankbeurten') + '">' + (b.n || "–") + "</span>" +
           '<span class="per-km">' + f0.format(b.km) + '<i style="width:' + (max > 0 ? Math.max(2, (b.km / max) * 100) : 0).toFixed(1) + '%"></i></span>' +
           '<span class="num">' + (b.hasCost ? (b.est ? "≈ " : "") + eur.format(b.cost).replace(/\s/g, " ") : "–") + "</span>" +
-          '<span class="num">' + (b.km > 0 ? f1.format((b.l / b.km) * 100) : "–") + "</span></div>";
+          '<span class="num">' + (b.kc > 0 && b.lc > 0 ? f1.format((b.lc / b.kc) * 100) : "–") + "</span></div>";
       }).join("");
     el("perNote").textContent = "Kilometers en kosten zijn verdeeld over de dagen tussen je tankbeurten. De lopende " + mode + " telt pas helemaal mee na je volgende tankbeurt." +
       (anyEst ? " ≈ is geschat met je gemiddelde literprijs, omdat bij een tankbeurt geen prijs is ingevuld." : "");
