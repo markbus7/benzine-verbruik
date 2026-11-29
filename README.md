@@ -45,6 +45,7 @@ Je tankbeurten staan dan in `data/tankbeurten.json` in die privé-repository en 
 
 Het versienummer staat bovenaan de pagina, onder de naam van de auto. Zo zie je of GitHub Pages de nieuwste versie toont.
 
+- **1.22** (29 nov 2026): fout in "Per week en maand" hersteld: het verbruik per week en maand klopte niet als er een deeltank in zat (bijvoorbeeld 3,9 en 12,9 in plaats van ongeveer 7,6)
 - **1.21** (29 nov 2026): "Verbruik uitgelegd": zoekt aanwijzingen in je eigen gegevens waarom je laatste tank meer of minder verbruikte, en patronen (seizoen, kilometers per dag, station)
 - **1.20** (19 nov 2026): liters per tankbeurt (gemiddeld, minste, meeste, met kosten) en zoeken in het logboek
 - **1.19** (18 nov 2026): foto van bon, pompscherm of kilometerteller vult de velden vooraf in (gratis tekstherkenning op je telefoon)
