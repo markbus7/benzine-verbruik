@@ -396,6 +396,16 @@ input.ocr-fill { border-color: var(--amber) !important; box-shadow: 0 0 0 2px co
 .sync-body a { overflow-wrap: anywhere; }
 .hint a { color: var(--accent); font-weight: 600; }
 
+/* Verbruik uitgelegd */
+.why-h { margin: 8px 0 0; font-weight: 600; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+.why-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 10px; }
+.why-list li { position: relative; padding-left: 16px; font-size: 0.92rem; line-height: 1.45; }
+.why-list li::before { content: ""; position: absolute; left: 0; top: 0.5em; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.why-list li[data-k="warn"]::before { background: var(--amber); }
+.why-list li[data-k="bad"]::before { background: var(--bad); }
+.why-list li[data-k="good"]::before { background: var(--good); }
+.why-list li b { font-weight: 600; }
+
 /* Liters per tankbeurt en zoeken */
 .ts-item .ts-sub { color: var(--muted); font-size: 0.78rem; }
 .ts-item { align-content: start; }
@@ -465,7 +475,7 @@ input { font-size: 16px; padding-top: 12px; padding-bottom: 12px; }
     <div>
       <h1>Tank<span>boek</span></h1>
       <p class="sub"><strong class="car">Mazda 2 Touring · 2007</strong> · Vul na elke tankbeurt in hoeveel je getankt en gereden hebt.</p>
-      <p class="ver" id="versie">Versie 1.20 · 19 nov 2026</p>
+      <p class="ver" id="versie">Versie 1.21 · 29 nov 2026</p>
     </div>
     <span class="status" id="status" data-state="">Laden…</span>
   </header>
@@ -578,6 +588,15 @@ input { font-size: 16px; padding-top: 12px; padding-bottom: 12px; }
     <p class="per-avg" id="perAvg"></p>
     <div class="per-list" id="perList"></div>
     <p class="hint" id="perNote">Kilometers en kosten zijn verdeeld over de dagen tussen je tankbeurten. De lopende week telt pas mee na je volgende tankbeurt.</p>
+  </section>
+
+  <section class="card oil" id="whyCard" aria-labelledby="whyTitle" hidden>
+    <div class="card-head fold-head" id="whyHead" role="button" tabindex="0" aria-expanded="false" aria-controls="whyFold"><h2 id="whyTitle">Verbruik uitgelegd</h2><span class="fold-sum" id="whySum"></span><span class="chip flat" id="whyChip">Normaal</span></div>
+    <div class="fold" id="whyFold" hidden>
+      <p class="oil-main" id="whyMain"></p>
+      <div id="whyList"></div>
+      <p class="hint" id="whyHint">Dit zijn aanwijzingen uit je eigen gegevens, geen zekerheid: met weinig tanken kan toeval meespelen. Verhogen het verbruik meestal ook: dakkoffer of dakdrager, airco, harder rijden dan 110 km/h, veel stilstaan of file, extra gewicht en lage bandenspanning.</p>
+    </div>
   </section>
 
   <section class="card oil" id="oilCard" aria-labelledby="oilTitle">
@@ -1166,6 +1185,7 @@ input { font-size: 16px; padding-top: 12px; padding-bottom: 12px; }
     renderKpis(s, rows, state.mode === "loading");
     renderTank(s, rows);
     renderLiters(rows);
+    renderWhy(s, real, sample);
     renderPeriods(rows);
     renderLog(s, sample);
     renderChart(s);
@@ -1613,6 +1633,136 @@ input { font-size: 16px; padding-top: 12px; padding-bottom: 12px; }
     box.hidden = false;
   }
 
+  /* ---------- Verbruik uitgelegd: patronen in je eigen gegevens ---------- */
+  function medianOf(a) {
+    const b = a.slice().sort((x, y) => x - y), m = Math.floor(b.length / 2);
+    return b.length ? (b.length % 2 ? b[m] : (b[m - 1] + b[m]) / 2) : null;
+  }
+  function pearson(a, b) {
+    const n = a.length, ma = a.reduce((x, y) => x + y, 0) / n, mb = b.reduce((x, y) => x + y, 0) / n;
+    let sab = 0, saa = 0, sbb = 0;
+    for (let i = 0; i < n; i++) { sab += (a[i] - ma) * (b[i] - mb); saa += (a[i] - ma) * (a[i] - ma); sbb += (b[i] - mb) * (b[i] - mb); }
+    return saa && sbb ? sab / Math.sqrt(saa * sbb) : 0;
+  }
+  const wavgOf = (arr) => {
+    const L = arr.reduce((x, p) => x + p.segL, 0), K = arr.reduce((x, p) => x + p.segK, 0);
+    return K ? (L / K) * 100 : null;
+  };
+  const isWinterDate = (d) => { const m = Number(d.slice(5, 7)); return m >= 11 || m <= 3; };
+  function analyseUse(pts, real, notes) {
+    const n = pts.length;
+    if (n < 3) return { few: true, n };
+    const last = pts[n - 1], before = pts.slice(0, -1);
+    const prevAvg = wavgOf(before), delta = last.verbruik - prevAvg;
+    const higher = pts.filter((p) => p.verbruik > last.verbruik).length;
+    const info = pts.map((p, i) => {
+      const days = i > 0 ? Math.max(1, dayDiff(pts[i - 1].e.datum, p.e.datum)) : null;
+      return { p, days, kpd: days ? p.segK / days : null };
+    });
+    const lastI = info[n - 1], prevDate = pts[n - 2].e.datum, lastDate = last.e.datum;
+    const out = { n, last, prevAvg, delta, isMax: higher === 0, isMin: pts.every((p) => p.verbruik >= last.verbruik), rank: higher + 1, causes: [], patterns: [] };
+    const f1v = (v) => f1.format(v);
+    // 1) Meetfout: de tank ervoor niet helemaal vol?
+    if (n >= 4) {
+      const pp = pts[n - 2], beforePrev = pts.slice(0, -2), baseAvg = wavgOf(beforePrev);
+      const combined = ((last.segL + pp.segL) / (last.segK + pp.segK)) * 100;
+      if (delta >= 0.3 && pp.verbruik <= baseAvg - 0.4 && Math.abs(combined - baseAvg) < 0.4)
+        out.causes.push({ k: "warn", t: "Mogelijk een meetfout", x: "De tank ervoor was juist ongewoon zuinig (" + f1v(pp.verbruik) + "). Samen zijn die twee tanken " + f1v(combined) + ", ongeveer je gewone " + f1v(baseAvg) + ". Dan was die tank niet helemaal vol en lijkt deze nu te veel te verbruiken." });
+    }
+    if (delta >= 0.3) {
+      const medK = medianOf(before.map((p) => p.segK)), medL = medianOf(before.map((p) => p.segL));
+      if (last.segK < 0.7 * medK && last.segL >= 0.85 * medL)
+        out.causes.push({ k: "warn", t: "Weinig kilometers voor deze liters", x: f0.format(last.segK) + " km tegenover meestal " + f0.format(medK) + " km per tank. Klopt de dagteller of kilometerstand? Of was de vorige tank niet helemaal vol?" });
+      // 2) Seizoen
+      const win = before.filter((p) => isWinterDate(p.e.datum)), zom = before.filter((p) => !isWinterDate(p.e.datum));
+      if (isWinterDate(lastDate)) {
+        let x = "Het is koud: de motor draait langer koud, de verwarming en het ontwasemen kosten brandstof en winterbrandstof heeft iets minder energie. Verbruik in de winter is meestal 5 tot 15% hoger.";
+        if (win.length >= 2 && zom.length >= 2) x = "Het is koud. In jouw gegevens verbruik je in de wintermaanden gemiddeld " + f1v(wavgOf(win)) + " en in de andere maanden " + f1v(wavgOf(zom)) + ".";
+        out.causes.push({ k: "info", t: "Koude maanden", x });
+      }
+      // 3) Banden
+      const tyreNotes = notes.filter((nt) => tyreType(nt)), lt = tyreNotes.filter((nt) => nt.datum <= lastDate).pop();
+      if (lt && tyreType(lt) === "winter" && dayDiff(lt.datum, lastDate) <= 75)
+        out.causes.push({ k: "info", t: "Winterbanden", x: "Sinds " + dayFmt.format(toDate(lt.datum)) + " rijd je op winterbanden. Die rollen zwaarder en geven meestal 2 tot 5% meer verbruik." });
+      else if (lt && tyreType(lt) === "zomer" && lt.datum > prevDate)
+        out.causes.push({ k: "info", t: "Bandenwissel", x: "Je hebt in deze tank van banden gewisseld (" + dayFmt.format(toDate(lt.datum)) + "). Bekijk bij de volgende tank of het verbruik terugzakt." });
+      // 4) Bandenspanning
+      const pres = notes.filter((nt) => /opgepomp|bandenspanning/i.test(nt.tekst || "") && nt.datum <= lastDate).pop();
+      if (!pres) out.causes.push({ k: "info", t: "Bandenspanning", x: "Je hebt nog geen bandenspanning genoteerd. Zachte banden kosten 1 tot 3% meer, en in de kou zakt de spanning." });
+      else if (dayDiff(pres.datum, lastDate) > 60) out.causes.push({ k: "info", t: "Bandenspanning", x: "Je hebt je banden voor het laatst opgepompt op " + dayFmt.format(toDate(pres.datum)) + ". Controleer de spanning, die zakt in de kou en na verloop van tijd." });
+      else if (pres.datum > prevDate) out.causes.push({ k: "good", t: "Banden pas opgepompt", x: "Je hebt ze opgepompt op " + dayFmt.format(toDate(pres.datum)) + ", halverwege deze tank. Het volle effect zie je pas bij de volgende tank." });
+      // 5) Kilometers per dag
+      const kp = info.slice(1, -1).map((i) => i.kpd), medKpd = medianOf(kp);
+      if (lastI.kpd != null && medKpd) {
+        if (lastI.kpd <= 0.7 * medKpd) out.causes.push({ k: "info", t: "Minder kilometers per dag", x: f0.format(lastI.kpd) + " km per dag tegenover meestal " + f0.format(medKpd) + ". Meer korte ritjes en koude starts verbruiken verhoudingsgewijs veel." });
+        else if (lastI.kpd >= 1.4 * medKpd) out.causes.push({ k: "info", t: "Meer kilometers per dag", x: f0.format(lastI.kpd) + " km per dag tegenover meestal " + f0.format(medKpd) + ". Veel snelweg met hoge snelheid verbruikt meer dan rustig rijden." });
+      }
+      // 6) Ander station
+      const st = (last.e.station || "").trim().toLowerCase();
+      if (st) {
+        const same = before.filter((p) => (p.e.station || "").trim().toLowerCase() === st), other = before.filter((p) => (p.e.station || "").trim().toLowerCase() !== st && p.e.station);
+        if (same.length >= 2 && other.length >= 2 && wavgOf(same) - wavgOf(other) >= 0.4)
+          out.causes.push({ k: "info", t: "Tankstation", x: "Bij " + last.e.station + " tankte je eerder ook minder zuinig (" + f1v(wavgOf(same)) + " tegenover " + f1v(wavgOf(other)) + " elders). Dat kan toeval zijn of aan de brandstof liggen." });
+      }
+      // 7) Trend
+      const recent = pts.slice(-3);
+      if (n >= 5 && recent.every((p) => p.verbruik > prevAvg + 0.2)) out.causes.push({ k: "warn", t: "Al een tijdje hoger", x: "De laatste 3 tanken zitten allemaal boven je eerdere gemiddelde (" + f1v(prevAvg) + "). Dat wijst op iets structureels, zoals seizoen, banden of onderhoud, en minder op een eenmalige uitschieter." });
+      else if (n >= 5) out.causes.push({ k: "info", t: "Eenmalig?", x: "De tanken ervoor lagen rond je gemiddelde. Eén hoge tank komt vaak door een lange rit in de file, veel korte ritten, airco, een dakkoffer of niet helemaal volgetankt." });
+      // 8) Onderhoud
+      const o = oilInfo(real);
+      if (o.left <= 0) out.causes.push({ k: "warn", t: "Oliecheck is over tijd", x: "Te weinig of vieze olie kan het verbruik verhogen. Controleer het oliepeil." });
+    }
+    // Patronen in je gegevens
+    const win = pts.filter((p) => isWinterDate(p.e.datum)), zom = pts.filter((p) => !isWinterDate(p.e.datum));
+    if (win.length >= 2 && zom.length >= 2) {
+      const dW = wavgOf(win) - wavgOf(zom);
+      out.patterns.push({ k: Math.abs(dW) >= 0.3 ? "warn" : "info", t: "Seizoen", x: "Wintermaanden (nov tot en met mrt): " + f1v(wavgOf(win)) + " L/100 km over " + win.length + " tanken. Andere maanden: " + f1v(wavgOf(zom)) + " over " + zom.length + " tanken." + (dW >= 0.3 ? " In de winter verbruik je dus meer." : dW <= -0.3 ? " In de winter verbruik je dus minder." : " Weinig verschil.") });
+    }
+    const pairs = info.filter((i) => i.kpd != null);
+    if (pairs.length >= 5) {
+      const r = pearson(pairs.map((i) => i.kpd), pairs.map((i) => i.p.verbruik));
+      if (Math.abs(r) >= 0.5) out.patterns.push({ k: "info", t: "Kilometers per dag", x: r < 0 ? "Tanken met weinig kilometers per dag hebben bij jou vaak een hoger verbruik, wat past bij korte ritten en koude starts." : "Tanken met veel kilometers per dag hebben bij jou vaak een hoger verbruik, wat past bij veel snelweg." });
+    }
+    const groups = new Map();
+    pts.forEach((p) => { const k = (p.e.station || "").trim(); if (k) { const g = groups.get(k.toLowerCase()) || { naam: k, list: [] }; g.list.push(p); groups.set(k.toLowerCase(), g); } });
+    const gs = Array.from(groups.values()).filter((g) => g.list.length >= 2);
+    if (gs.length >= 2) {
+      gs.sort((a, b) => wavgOf(a.list) - wavgOf(b.list));
+      const lo = gs[0], hi = gs[gs.length - 1];
+      if (wavgOf(hi.list) - wavgOf(lo.list) >= 0.4) out.patterns.push({ k: "info", t: "Tankstation", x: lo.naam + " " + f1v(wavgOf(lo.list)) + " tegenover " + hi.naam + " " + f1v(wavgOf(hi.list)) + " L/100 km. Dat kan toeval of rijstijl zijn, maar ook de brandstof." });
+    }
+    return out;
+  }
+  function renderWhy(s, real, sample) {
+    const card = el("whyCard");
+    if (sample || state.mode === "loading" || !s.points.length) { card.hidden = true; return; }
+    card.hidden = false;
+    const a = analyseUse(s.points, real, notities());
+    const chip = el("whyChip"), list = el("whyList");
+    if (a.few) {
+      chip.className = "chip flat"; chip.textContent = "Nog te weinig";
+      el("whySum").textContent = "";
+      el("whyMain").textContent = "Na 3 volle tanken kan ik patronen zoeken in je verbruik. Je hebt er nu " + a.n + ".";
+      list.innerHTML = "";
+      setFold("why", false);
+      return;
+    }
+    const big = a.delta >= 0.5, small = a.delta >= 0.3, low = a.delta <= -0.3;
+    chip.className = "chip " + (a.isMax && big ? "bad" : big ? "warn" : low ? "good" : "flat");
+    chip.textContent = a.isMax && a.n >= 5 ? "Hoogste ooit" : small ? "Hoger" : low ? "Zuiniger" : "Normaal";
+    el("whySum").textContent = (a.delta >= 0 ? "+" : "−") + f1.format(Math.abs(a.delta)) + " L/100 km";
+    el("whyMain").innerHTML = "Je laatste tank was <b class=\"num\">" + f1.format(a.last.verbruik) + " L/100 km</b>, " +
+      (Math.abs(a.delta) < 0.3 ? "ongeveer gelijk aan" : f1.format(Math.abs(a.delta)) + (a.delta > 0 ? " meer dan" : " minder dan")) + " het gemiddelde van de tanken ervoor (" + f1.format(a.prevAvg) + ")." +
+      (a.isMax && a.n >= 5 ? " Dat is je <b>hoogste verbruik tot nu toe</b>." : a.isMin && a.n >= 5 ? " Dat is je <b>laagste verbruik tot nu toe</b>." : a.n >= 5 ? " Je zit op plaats " + a.rank + " van " + a.n + " van hoog naar laag." : "");
+    const li = (x) => '<li data-k="' + x.k + '"><b>' + esc(x.t) + (/[?!.]$/.test(x.t) ? "" : ".") + "</b> " + esc(x.x) + "</li>";
+    let html = "";
+    if (a.causes.length) html += '<p class="why-h">Mogelijke oorzaken van deze tank</p><ul class="why-list">' + a.causes.slice(0, 6).map(li).join("") + "</ul>";
+    else if (!low && !small) html += '<p class="why-h">Deze tank</p><ul class="why-list"><li data-k="good"><b>Niets bijzonders.</b> Dit ligt binnen wat je gewend bent.</li></ul>';
+    if (a.patterns.length) html += '<p class="why-h">Patronen in je gegevens</p><ul class="why-list">' + a.patterns.map(li).join("") + "</ul>";
+    list.innerHTML = html;
+    setFold("why", (big || (a.isMax && a.n >= 5)));
+  }
+
   /* ---------- Zoeken in het logboek ---------- */
   state.logQ = "";
   const norm = (t) => String(t == null ? "" : t).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
@@ -1647,7 +1797,7 @@ input { font-size: 16px; padding-top: 12px; padding-bottom: 12px; }
   }
 
   /* ---------- Inklappen, logboek, melding ---------- */
-  state.fold = { oil: null, chg: null, fl: null, bd: null };
+  state.fold = { oil: null, chg: null, fl: null, bd: null, why: null };
   state.logAll = false;
   function setFold(key, attention) {
     const open = state.fold[key] != null ? state.fold[key] : attention;
@@ -2704,7 +2854,7 @@ input { font-size: 16px; padding-top: 12px; padding-bottom: 12px; }
       showTab(TABS[(TABS.indexOf(t) + (ev.key === "ArrowRight" ? 1 : TABS.length - 1)) % TABS.length], true);
     });
   });
-  ["oil", "chg", "fl", "bd"].forEach((key) => {
+  ["oil", "chg", "fl", "bd", "why"].forEach((key) => {
     const head = el(key + "Head"), body = el(key + "Fold");
     const toggle = () => { state.fold[key] = body.hidden; setFold(key, false); };
     head.addEventListener("click", toggle);
